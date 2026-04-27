@@ -1,0 +1,43 @@
+from __future__ import annotations
+from typing import Optional, List
+{% if has_enum_fields %}
+from enum import Enum
+{% endif %}
+{% if has_date_fields %}
+from datetime import datetime
+{% endif %}
+from pydantic import BaseModel, Field, ConfigDict
+from bson import ObjectId
+
+{% for f in fields if f.has_enum %}
+class {{ f.name_pascal }}Enum(str, Enum):
+{% for val in f.enum %}
+    {{ val | upper | replace('-','_') }} = "{{ val }}"
+{% endfor %}
+
+{% endfor %}
+
+class {{ resource.singular_pascal }}Base(BaseModel):
+{% for f in fields %}
+    {{ f.name_snake }}: {% if not f.required %}Optional[{% endif %}{% if f.has_enum %}{{ f.name_pascal }}Enum{% else %}{{ f.pydantic_type }}{% endif %}{% if not f.required %}]{% endif %}{% if f.has_default %} = {{ f.default | tojson }}{% elif not f.required %} = None{% endif %}
+
+{% endfor %}
+
+class {{ resource.singular_pascal }}Create({{ resource.singular_pascal }}Base):
+    pass
+
+class {{ resource.singular_pascal }}Update(BaseModel):
+{% for f in fields %}
+    {{ f.name_snake }}: Optional[{% if f.has_enum %}{{ f.name_pascal }}Enum{% else %}{{ f.pydantic_type }}{% endif %}] = None
+{% endfor %}
+
+class {{ resource.singular_pascal }}Response({{ resource.singular_pascal }}Base):
+    id: str = Field(alias="{{ resource.singular_snake }}_id")
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+    model_config = ConfigDict(populate_by_name=True, from_attributes=True)
+
+class PaginatedResponse(BaseModel):
+    success: bool = True
+    data: List[{{ resource.singular_pascal }}Response]
+    pagination: dict

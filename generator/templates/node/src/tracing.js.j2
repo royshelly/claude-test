@@ -1,0 +1,38 @@
+'use strict';
+const { NodeSDK } = require('@opentelemetry/sdk-node');
+const { OTLPTraceExporter } = require('@opentelemetry/exporter-trace-otlp-http');
+const { PrometheusExporter } = require('@opentelemetry/exporter-prometheus');
+const { Resource } = require('@opentelemetry/resources');
+const { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION } = require('@opentelemetry/semantic-conventions');
+const { getNodeAutoInstrumentations } = require('@opentelemetry/auto-instrumentations-node');
+
+const resource = new Resource({
+  [ATTR_SERVICE_NAME]: process.env.OTEL_SERVICE_NAME || '{{ service.name_kebab }}',
+  [ATTR_SERVICE_VERSION]: '{{ service.version }}',
+  'deployment.environment': process.env.NODE_ENV || 'production',
+});
+
+const prometheusExporter = new PrometheusExporter(
+  { port: parseInt(process.env.PROMETHEUS_PORT || '9464', 10) },
+  () => console.log('Prometheus metrics available at :9464/metrics')
+);
+
+const sdk = new NodeSDK({
+  resource,
+  traceExporter: new OTLPTraceExporter({
+    url: `${process.env.OTEL_EXPORTER_OTLP_ENDPOINT || 'http://otel-collector:4318'}/v1/traces`,
+  }),
+  metricReader: prometheusExporter,
+  instrumentations: [
+    getNodeAutoInstrumentations({
+      '@opentelemetry/instrumentation-fs': { enabled: false },
+      '@opentelemetry/instrumentation-http': { enabled: true },
+      '@opentelemetry/instrumentation-express': { enabled: true },
+      '@opentelemetry/instrumentation-mongoose': { enabled: true },
+    }),
+  ],
+});
+
+sdk.start();
+process.on('SIGTERM', () => sdk.shutdown().finally(() => process.exit(0)));
+module.exports = sdk;

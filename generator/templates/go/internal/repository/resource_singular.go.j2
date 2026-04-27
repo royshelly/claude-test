@@ -1,0 +1,77 @@
+package repository
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
+	"github.com/{{ service.name_kebab }}/internal/model"
+)
+
+const collection = "{{ database.collection }}"
+
+type {{ resource.singular_pascal }}Repository struct {
+	col *mongo.Collection
+}
+
+func New{{ resource.singular_pascal }}Repository(db *mongo.Database) *{{ resource.singular_pascal }}Repository {
+	return &{{ resource.singular_pascal }}Repository{col: db.Collection(collection)}
+}
+
+func (r *{{ resource.singular_pascal }}Repository) List(ctx context.Context, p model.ListParams) ([]*model.{{ resource.singular_pascal }}, int64, error) {
+	filter := bson.M{}
+	if p.Search != "" {
+		filter["$or"] = bson.A{
+{% for f in fields if f.is_string %}
+			bson.M{"{{ f.name_snake }}": bson.M{"$regex": p.Search, "$options": "i"}},
+{% endfor %}
+		}
+	}
+	dir := int32(-1)
+	if p.SortOrder == "asc" { dir = 1 }
+	opts := options.Find().
+		SetSort(bson.D{{"{{"}}p.SortBy, dir{{"}}"}}).
+		SetSkip(int64((p.Page - 1) * p.Limit)).
+		SetLimit(int64(p.Limit))
+
+	cur, err := r.col.Find(ctx, filter, opts)
+	if err != nil { return nil, 0, fmt.Errorf("find: %w", err) }
+	defer cur.Close(ctx)
+
+	var items []*model.{{ resource.singular_pascal }}
+	if err = cur.All(ctx, &items); err != nil { return nil, 0, fmt.Errorf("decode: %w", err) }
+	total, err := r.col.CountDocuments(ctx, filter)
+	return items, total, err
+}
+
+func (r *{{ resource.singular_pascal }}Repository) GetByID(ctx context.Context, id string) (*model.{{ resource.singular_pascal }}, error) {
+	var item model.{{ resource.singular_pascal }}
+	err := r.col.FindOne(ctx, bson.M{"{{ resource.singular_snake }}_id": id}).Decode(&item)
+	if err == mongo.ErrNoDocuments { return nil, nil }
+	return &item, err
+}
+
+func (r *{{ resource.singular_pascal }}Repository) Create(ctx context.Context, item *model.{{ resource.singular_pascal }}) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	item.CreatedAt = now
+	item.UpdatedAt = now
+	_, err := r.col.InsertOne(ctx, item)
+	return err
+}
+
+func (r *{{ resource.singular_pascal }}Repository) Update(ctx context.Context, id string, upd bson.M) (*model.{{ resource.singular_pascal }}, error) {
+	upd["updated_at"] = time.Now().UTC().Format(time.RFC3339)
+	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
+	var result model.{{ resource.singular_pascal }}
+	err := r.col.FindOneAndUpdate(ctx, bson.M{"{{ resource.singular_snake }}_id": id}, bson.M{"$set": upd}, opts).Decode(&result)
+	if err == mongo.ErrNoDocuments { return nil, nil }
+	return &result, err
+}
+
+func (r *{{ resource.singular_pascal }}Repository) Delete(ctx context.Context, id string) (bool, error) {
+	res, err := r.col.DeleteOne(ctx, bson.M{"{{ resource.singular_snake }}_id": id})
+	return res.DeletedCount > 0, err
+}

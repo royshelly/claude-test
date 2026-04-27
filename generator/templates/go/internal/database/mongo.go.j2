@@ -1,0 +1,44 @@
+package database
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"time"
+
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/mongo/readpref"
+)
+
+var client *mongo.Client
+
+func Connect(ctx context.Context) (*mongo.Database, error) {
+	uri := os.Getenv("MONGO_URI")
+	if uri == "" { uri = "mongodb://localhost:27017/{{ database.name }}" }
+	dbName := os.Getenv("MONGO_DB")
+	if dbName == "" { dbName = "{{ database.name }}" }
+
+	opts := options.Client().ApplyURI(uri).
+		SetMaxPoolSize(20).
+		SetConnectTimeout(5 * time.Second).
+		SetServerSelectionTimeout(5 * time.Second)
+
+	c, err := mongo.Connect(ctx, opts)
+	if err != nil { return nil, fmt.Errorf("mongo connect: %w", err) }
+	if err = c.Ping(ctx, readpref.Primary()); err != nil { return nil, fmt.Errorf("mongo ping: %w", err) }
+	client = c
+	return c.Database(dbName), nil
+}
+
+func Disconnect(ctx context.Context) error {
+	if client != nil { return client.Disconnect(ctx) }
+	return nil
+}
+
+func IsHealthy(ctx context.Context) bool {
+	if client == nil { return false }
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return client.Ping(ctx, readpref.Primary()) == nil
+}

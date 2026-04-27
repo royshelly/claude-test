@@ -1,0 +1,29 @@
+'use strict';
+require('./tracing');
+const app = require('./app');
+const { connect } = require('./config/database');
+const logger = require('./utils/logger');
+const PORT = parseInt(process.env.PORT || '{{ service.port }}', 10);
+
+async function start() {
+  try {
+    await connect();
+    const server = app.listen(PORT, () => logger.info('{{ service.name_pascal }} started', { port: PORT }));
+    const shutdown = async (sig) => {
+      logger.info(`${sig} received – shutting down`);
+      server.close(async () => {
+        await require('mongoose').connection.close();
+        process.exit(0);
+      });
+      setTimeout(() => process.exit(1), 30000);
+    };
+    process.on('SIGTERM', () => shutdown('SIGTERM'));
+    process.on('SIGINT',  () => shutdown('SIGINT'));
+    process.on('unhandledRejection', (r) => logger.error('Unhandled rejection', { reason: String(r) }));
+    process.on('uncaughtException',  (e) => { logger.error('Uncaught exception', { error: e.message }); process.exit(1); });
+  } catch (err) {
+    logger.error('Startup failed', { error: err.message });
+    process.exit(1);
+  }
+}
+start();

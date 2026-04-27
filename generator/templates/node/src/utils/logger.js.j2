@@ -1,0 +1,13 @@
+'use strict';
+const { createLogger, format, transports } = require('winston');
+const isDev = process.env.NODE_ENV === 'development';
+const logger = createLogger({
+  level: process.env.LOG_LEVEL || 'info',
+  defaultMeta: { service: '{{ service.name_kebab }}', env: process.env.NODE_ENV },
+  format: format.combine(format.errors({ stack: true }), format.timestamp(), format.json()),
+  transports: [new transports.Console({
+    format: isDev ? format.combine(format.colorize(), format.simple()) : format.combine(format.timestamp(), format.json()),
+  })],
+  exitOnError: false,
+});
+module.exports = logger;

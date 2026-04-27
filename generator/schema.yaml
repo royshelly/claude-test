@@ -1,0 +1,50 @@
+# ─────────────────────────────────────────────────────────────
+# Microservice API Schema – edit this file then run the workflow
+# ─────────────────────────────────────────────────────────────
+
+service:
+  name: product-service          # kebab-case; becomes image name & k8s resource name
+  description: "Product catalogue microservice"
+  version: "1.0.0"
+  port: 3000                     # container port (overridden per language if needed)
+
+database:
+  name: productdb                # MongoDB database name
+  collection: products           # MongoDB collection name
+
+api:
+  basePath: /api/v1
+  resource: products             # plural REST resource name  (e.g. /api/v1/products)
+
+# Field types supported: string | number | integer | boolean | date
+fields:
+  - name: name
+    type: string
+    required: true
+    maxLength: 200
+
+  - name: description
+    type: string
+    required: false
+    maxLength: 2000
+
+  - name: price
+    type: number
+    required: true
+    min: 0
+
+  - name: stock
+    type: integer
+    required: false
+    default: 0
+    min: 0
+
+  - name: category
+    type: string
+    required: true
+    enum: [electronics, clothing, food, books, other]
+
+  - name: isActive
+    type: boolean
+    required: false
+    default: true

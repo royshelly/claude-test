@@ -1,0 +1,209 @@
+name: Deploy Microservice
+
+on:
+  workflow_dispatch:
+    inputs:
+      service_name:
+        description: "Service name (must exist under services/)"
+        required: true
+      language:
+        description: "Language (node | python | go)"
+        required: true
+        type: choice
+        options: [node, python, go]
+        default: node
+      image_tag:
+        description: "Docker image tag to deploy"
+        required: false
+        default: "latest"
+      environment:
+        description: "Target environment"
+        required: true
+        type: choice
+        options: [staging, production]
+        default: staging
+      source_branch:
+        description: "Branch that holds generated service code"
+        required: false
+        default: ""
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  # ── Build & push container image ──────────────────────────────────────────
+  build:
+    name: Build & push image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.meta.outputs.tags }}
+      digest: ${{ steps.push.outputs.digest }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.source_branch || github.ref }}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ github.event.inputs.service_name }}
+          tags: |
+            type=raw,value=${{ github.event.inputs.image_tag }}
+            type=sha,prefix=sha-,format=short
+            type=raw,value=latest,enable=${{ github.event.inputs.environment == 'production' }}
+
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@v5
+        with:
+          context: services/${{ github.event.inputs.service_name }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: true
+          sbom: true
+
+      - name: Trivy image scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ github.event.inputs.service_name }}:${{ github.event.inputs.image_tag }}
+          format: sarif
+          output: trivy.sarif
+          severity: CRITICAL,HIGH
+          exit-code: "0"
+
+      - name: Upload Trivy results
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy.sarif
+
+  # ── Deploy to Kubernetes via Helm ─────────────────────────────────────────
+  deploy:
+    name: Deploy to ${{ github.event.inputs.environment }}
+    runs-on: ubuntu-latest
+    needs: build
+    environment:
+      name: ${{ github.event.inputs.environment }}
+      url: https://${{ github.event.inputs.service_name }}.yourdomain.com
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.source_branch || github.ref }}
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.16.3
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: v1.29.0
+
+      - name: Configure kubeconfig
+        run: |
+          mkdir -p $HOME/.kube
+          echo "${{ secrets.KUBECONFIG }}" | base64 -d > $HOME/.kube/config
+          chmod 600 $HOME/.kube/config
+
+      - name: Resolve image tag
+        id: tag
+        run: |
+          echo "tag=sha-$(echo ${{ github.sha }} | cut -c1-7)" >> $GITHUB_OUTPUT
+
+      - name: Set secret values
+        env:
+          MONGO_URI:           ${{ secrets.MONGO_URI }}
+          MONGO_ROOT_PASSWORD: ${{ secrets.MONGO_ROOT_PASSWORD }}
+          MONGO_USER_PASSWORD: ${{ secrets.MONGO_USER_PASSWORD }}
+        run: |
+          # Write secrets to a temp values file (not committed)
+          cat > /tmp/secrets-values.yaml <<EOF
+          secrets:
+            mongoUri: "${MONGO_URI}"
+          mongodb:
+            rootPassword: "${MONGO_ROOT_PASSWORD}"
+            userPassword: "${MONGO_USER_PASSWORD}"
+          EOF
+
+      - name: Helm upgrade/install
+        run: |
+          SVC="${{ github.event.inputs.service_name }}"
+          ENV="${{ github.event.inputs.environment }}"
+          NAMESPACE="${SVC//-/_}_system"
+          IMAGE="${{ env.REGISTRY }}/${{ github.repository_owner }}/${SVC}"
+          TAG="${{ steps.tag.outputs.tag }}"
+
+          helm upgrade --install "${SVC}" \
+            "services/${SVC}/helm/chart" \
+            --namespace "${NAMESPACE}" \
+            --create-namespace \
+            --values "services/${SVC}/helm/values.yaml" \
+            --values /tmp/secrets-values.yaml \
+            --set image.repository="${IMAGE}" \
+            --set image.tag="${TAG}" \
+            --set "service.version=${{ github.sha }}" \
+            --atomic \
+            --timeout 5m \
+            --wait \
+            --history-max 10
+
+      - name: Verify rollout
+        run: |
+          SVC="${{ github.event.inputs.service_name }}"
+          NAMESPACE="${SVC//-/_}_system"
+          kubectl get pods     -n "${NAMESPACE}" -l "app.kubernetes.io/name=${SVC}"
+          kubectl get svc      -n "${NAMESPACE}"
+          # Smoke test
+          kubectl run smoke-${{ github.run_id }} \
+            --image=curlimages/curl:latest \
+            --restart=Never --rm -n "${NAMESPACE}" --wait \
+            -- curl -sf "http://${SVC}/health/ready" && echo "Smoke test passed"
+
+      - name: Rollback on failure
+        if: failure()
+        run: |
+          SVC="${{ github.event.inputs.service_name }}"
+          NAMESPACE="${SVC//-/_}_system"
+          echo "Deployment failed — rolling back"
+          helm rollback "${SVC}" --namespace "${NAMESPACE}" || true
+
+      - name: Job summary
+        run: |
+          cat >> $GITHUB_STEP_SUMMARY <<EOF
+          ## Deployment Complete
+
+          | Field       | Value |
+          |---|---|
+          | Service     | \`${{ github.event.inputs.service_name }}\` |
+          | Language    | \`${{ github.event.inputs.language }}\` |
+          | Environment | \`${{ github.event.inputs.environment }}\` |
+          | Image tag   | \`${{ steps.tag.outputs.tag }}\` |
+          EOF

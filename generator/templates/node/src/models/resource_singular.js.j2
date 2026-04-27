@@ -1,0 +1,44 @@
+'use strict';
+const mongoose = require('mongoose');
+
+const {{ resource.singular_camel }}Schema = new mongoose.Schema(
+  {
+    {{ resource.singular_camel }}Id: { type: String, required: true, unique: true, index: true, trim: true },
+{% for f in fields %}
+    {{ f.name_camel }}: {
+      type: {{ f.lang_type }},
+{% if f.required %}
+      required: [true, '{{ f.name }} is required'],
+{% endif %}
+{% if f.has_enum %}
+      enum: {{ f.enum | tojson }},
+{% endif %}
+{% if f.has_default %}
+      default: {{ f.default | tojson }},
+{% endif %}
+{% if f.is_string and f.has_max %}
+      maxlength: {{ f.max_val }},
+{% endif %}
+{% if f.is_string and f.has_min %}
+      minlength: {{ f.min_val }},
+{% endif %}
+{% if f.is_number and f.has_min %}
+      min: {{ f.min_val }},
+{% endif %}
+{% if f.is_number and f.has_max %}
+      max: {{ f.max_val }},
+{% endif %}
+    },
+{% endfor %}
+  },
+  { timestamps: true, versionKey: false,
+    toJSON: { virtuals: true, transform: (doc, ret) => { delete ret._id; return ret; } } }
+);
+
+{% if fields | selectattr('is_string') | list %}
+{{ resource.singular_camel }}Schema.index(
+  { {% for f in fields if f.is_string %}{{ f.name_camel }}: 'text'{% if not loop.last %}, {% endif %}{% endfor %} }
+);
+{% endif %}
+
+module.exports = mongoose.model('{{ resource.singular_pascal }}', {{ resource.singular_camel }}Schema);

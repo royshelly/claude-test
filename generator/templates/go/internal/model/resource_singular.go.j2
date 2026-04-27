@@ -1,0 +1,34 @@
+package model
+
+{% if has_date_fields %}
+import "time"
+{% endif %}
+
+type {{ resource.singular_pascal }} struct {
+	{{ resource.singular_pascal }}ID string `bson:"{{ resource.singular_snake }}_id" json:"{{ resource.singular_snake }}_id"`
+{% for f in fields %}
+	{{ f.name_pascal }} {% if not f.required %}*{% endif %}{{ f.lang_type }} `bson:"{{ f.name_snake }}" json:"{{ f.name_snake }}"{% if not f.required %},omitempty{% endif %}`
+{% endfor %}
+	CreatedAt string `bson:"created_at,omitempty" json:"created_at,omitempty"`
+	UpdatedAt string `bson:"updated_at,omitempty" json:"updated_at,omitempty"`
+}
+
+type Create{{ resource.singular_pascal }}Request struct {
+{% for f in fields %}
+	{{ f.name_pascal }} {% if not f.required %}*{% endif %}{{ f.lang_type }} `json:"{{ f.name_snake }}"{% if f.required %} binding:"required"{% endif %}`
+{% endfor %}
+}
+
+type Update{{ resource.singular_pascal }}Request struct {
+{% for f in fields %}
+	{{ f.name_pascal }} *{{ f.lang_type }} `json:"{{ f.name_snake }}"`
+{% endfor %}
+}
+
+type ListParams struct {
+	Page      int    `form:"page,default=1"`
+	Limit     int    `form:"limit,default=20"`
+	SortBy    string `form:"sort_by,default=created_at"`
+	SortOrder string `form:"sort_order,default=desc"`
+	Search    string `form:"search"`
+}

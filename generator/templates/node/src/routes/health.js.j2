@@ -1,0 +1,9 @@
+'use strict';
+const express = require('express');
+const { isHealthy } = require('../config/database');
+const router = express.Router();
+const start = Date.now();
+router.get('/live',    (req, res) => res.json({ status: 'ok', uptime: Math.floor((Date.now() - start) / 1000) }));
+router.get('/ready',   (req, res) => isHealthy() ? res.json({ status: 'ready', checks: { mongodb: 'healthy' } }) : res.status(503).json({ status: 'not_ready', checks: { mongodb: 'unhealthy' } }));
+router.get('/startup', (req, res) => isHealthy() ? res.json({ status: 'started' }) : res.status(503).json({ status: 'starting' }));
+module.exports = router;

@@ -1,0 +1,114 @@
+'use strict';
+const express = require('express');
+const { trace, SpanStatusCode } = require('@opentelemetry/api');
+const { v4: uuidv4 } = require('uuid');
+const {{ resource.singular_pascal }} = require('../models/{{ resource.singular }}');
+const { AppError } = require('../middleware/errorHandler');
+const validate = require('../middleware/validate');
+const { createSchema, updateSchema, listSchema } = require('../validators/{{ resource.singular }}.validator');
+const logger = require('../utils/logger');
+
+const router = express.Router();
+const tracer = trace.getTracer('{{ service.name_kebab }}');
+
+async function withSpan(name, attrs, fn) {
+  return tracer.startActiveSpan(name, { attributes: attrs }, async (span) => {
+    try {
+      const result = await fn(span);
+      span.setStatus({ code: SpanStatusCode.OK });
+      return result;
+    } catch (err) {
+      span.setStatus({ code: SpanStatusCode.ERROR, message: err.message });
+      span.recordException(err);
+      throw err;
+    } finally {
+      span.end();
+    }
+  });
+}
+
+// GET {{ api.base_path }}/{{ api.resource }}
+router.get('/', validate(listSchema, 'query'), async (req, res, next) => {
+  try {
+    const { page, limit, sortBy, sortOrder, search{% for f in fields if f.has_enum %}, {{ f.name_camel }}{% endfor %} } = req.query;
+    const filter = {};
+{% for f in fields if f.has_enum %}
+    if ({{ f.name_camel }}) filter.{{ f.name_camel }} = {{ f.name_camel }};
+{% endfor %}
+    if (search) {
+      filter.$or = [
+{% for f in fields if f.is_string %}
+        { {{ f.name_camel }}: new RegExp(search, 'i') },
+{% endfor %}
+      ];
+    }
+    const skip = (page - 1) * limit;
+    const sort = { [sortBy]: sortOrder === 'asc' ? 1 : -1 };
+
+    const [items, total] = await withSpan('db.{{ resource.plural }}.list', { 'db.operation': 'find' }, async (span) => {
+      span.setAttribute('db.filter', JSON.stringify(filter));
+      return Promise.all([
+        {{ resource.singular_pascal }}.find(filter).sort(sort).skip(skip).limit(limit).lean(),
+        {{ resource.singular_pascal }}.countDocuments(filter),
+      ]);
+    });
+
+    res.json({ success: true, data: items, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } });
+  } catch (err) { next(err); }
+});
+
+// GET {{ api.base_path }}/{{ api.resource }}/:id
+router.get('/:id', async (req, res, next) => {
+  try {
+    const item = await withSpan('db.{{ resource.plural }}.findOne', { 'db.operation': 'findOne' }, () =>
+      {{ resource.singular_pascal }}.findOne({ {{ resource.singular_camel }}Id: req.params.id }).lean()
+    );
+    if (!item) throw new AppError(`{{ resource.singular_pascal }} ${req.params.id} not found`, 404, '{{ resource.singular | upper }}_NOT_FOUND');
+    res.json({ success: true, data: item });
+  } catch (err) { next(err); }
+});
+
+// POST {{ api.base_path }}/{{ api.resource }}
+router.post('/', validate(createSchema), async (req, res, next) => {
+  try {
+    const item = await withSpan('db.{{ resource.plural }}.create', { 'db.operation': 'insert' }, async (span) => {
+      if (!req.body.{{ resource.singular_camel }}Id) req.body.{{ resource.singular_camel }}Id = uuidv4();
+      const doc = new {{ resource.singular_pascal }}(req.body);
+      await doc.save();
+      span.setAttribute('{{ resource.singular }}.id', doc.{{ resource.singular_camel }}Id);
+      return doc;
+    });
+    logger.info('{{ resource.singular_pascal }} created', { requestId: req.id, id: item.{{ resource.singular_camel }}Id });
+    res.status(201).json({ success: true, data: item.toJSON() });
+  } catch (err) { next(err); }
+});
+
+// PATCH {{ api.base_path }}/{{ api.resource }}/:id
+router.patch('/:id', validate(updateSchema), async (req, res, next) => {
+  try {
+    const item = await withSpan('db.{{ resource.plural }}.update', { 'db.operation': 'update' }, () =>
+      {{ resource.singular_pascal }}.findOneAndUpdate(
+        { {{ resource.singular_camel }}Id: req.params.id },
+        { $set: req.body },
+        { new: true, runValidators: true }
+      ).lean()
+    );
+    if (!item) throw new AppError(`{{ resource.singular_pascal }} ${req.params.id} not found`, 404, '{{ resource.singular | upper }}_NOT_FOUND');
+    logger.info('{{ resource.singular_pascal }} updated', { requestId: req.id, id: req.params.id });
+    res.json({ success: true, data: item });
+  } catch (err) { next(err); }
+});
+
+// DELETE {{ api.base_path }}/{{ api.resource }}/:id
+router.delete('/:id', async (req, res, next) => {
+  try {
+    const item = await withSpan('db.{{ resource.plural }}.delete', { 'db.operation': 'delete' }, () =>
+      {{ resource.singular_pascal }}.findOneAndDelete({ {{ resource.singular_camel }}Id: req.params.id }).lean()
+    );
+    if (!item) throw new AppError(`{{ resource.singular_pascal }} ${req.params.id} not found`, 404, '{{ resource.singular | upper }}_NOT_FOUND');
+    logger.info('{{ resource.singular_pascal }} deleted', { requestId: req.id, id: req.params.id });
+    res.json({ success: true, data: { id: req.params.id, deleted: true } });
+  } catch (err) { next(err); }
+});
+
+module.exports = router;

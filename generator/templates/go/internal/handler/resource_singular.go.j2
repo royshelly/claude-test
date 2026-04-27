@@ -1,0 +1,126 @@
+package handler
+
+import (
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"go.mongodb.org/mongo-driver/bson"
+	"go.uber.org/zap"
+	"github.com/{{ service.name_kebab }}/internal/model"
+	"github.com/{{ service.name_kebab }}/internal/repository"
+)
+
+type {{ resource.singular_pascal }}Handler struct {
+	repo   *repository.{{ resource.singular_pascal }}Repository
+	logger *zap.Logger
+}
+
+func New{{ resource.singular_pascal }}Handler(repo *repository.{{ resource.singular_pascal }}Repository, logger *zap.Logger) *{{ resource.singular_pascal }}Handler {
+	return &{{ resource.singular_pascal }}Handler{repo: repo, logger: logger}
+}
+
+func (h *{{ resource.singular_pascal }}Handler) RegisterRoutes(rg *gin.RouterGroup) {
+	g := rg.Group("/{{ api.resource }}")
+	g.GET("",      h.List)
+	g.GET("/:id",  h.Get)
+	g.POST("",     h.Create)
+	g.PATCH("/:id",h.Update)
+	g.DELETE("/:id",h.Delete)
+}
+
+func (h *{{ resource.singular_pascal }}Handler) List(c *gin.Context) {
+	var p model.ListParams
+	if err := c.ShouldBindQuery(&p); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": gin.H{"code": "VALIDATION_ERROR", "message": err.Error()}})
+		return
+	}
+	if p.Page < 1 { p.Page = 1 }
+	if p.Limit < 1 || p.Limit > 100 { p.Limit = 20 }
+
+	items, total, err := h.repo.List(c.Request.Context(), p)
+	if err != nil {
+		h.logger.Error("list failed", zap.Error(err))
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": gin.H{"code": "INTERNAL_ERROR", "message": "Failed to list {{ resource.plural }}"}})
+		return
+	}
+	totalPages := (total + int64(p.Limit) - 1) / int64(p.Limit)
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    items,
+		"pagination": gin.H{"page": p.Page, "limit": p.Limit, "total": total, "totalPages": totalPages},
+	})
+}
+
+func (h *{{ resource.singular_pascal }}Handler) Get(c *gin.Context) {
+	item, err := h.repo.GetByID(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": gin.H{"code": "INTERNAL_ERROR", "message": err.Error()}})
+		return
+	}
+	if item == nil {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": gin.H{"code": "{{ resource.singular | upper }}_NOT_FOUND", "message": "{{ resource.singular_pascal }} not found"}})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": item})
+}
+
+func (h *{{ resource.singular_pascal }}Handler) Create(c *gin.Context) {
+	var req model.Create{{ resource.singular_pascal }}Request
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": gin.H{"code": "VALIDATION_ERROR", "message": err.Error()}})
+		return
+	}
+	item := &model.{{ resource.singular_pascal }}{
+		{{ resource.singular_pascal }}ID: uuid.NewString(),
+{% for f in fields %}
+		{{ f.name_pascal }}: req.{{ f.name_pascal }},
+{% endfor %}
+	}
+	if err := h.repo.Create(c.Request.Context(), item); err != nil {
+		h.logger.Error("create failed", zap.Error(err))
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": gin.H{"code": "INTERNAL_ERROR", "message": "Failed to create {{ resource.singular }}"}})
+		return
+	}
+	h.logger.Info("{{ resource.singular }} created", zap.String("id", item.{{ resource.singular_pascal }}ID))
+	c.JSON(http.StatusCreated, gin.H{"success": true, "data": item})
+}
+
+func (h *{{ resource.singular_pascal }}Handler) Update(c *gin.Context) {
+	var req model.Update{{ resource.singular_pascal }}Request
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": gin.H{"code": "VALIDATION_ERROR", "message": err.Error()}})
+		return
+	}
+	upd := bson.M{}
+{% for f in fields %}
+	if req.{{ f.name_pascal }} != nil { upd["{{ f.name_snake }}"] = *req.{{ f.name_pascal }} }
+{% endfor %}
+	if len(upd) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": gin.H{"code": "VALIDATION_ERROR", "message": "No fields provided for update"}})
+		return
+	}
+	item, err := h.repo.Update(c.Request.Context(), c.Param("id"), upd)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": gin.H{"code": "INTERNAL_ERROR", "message": err.Error()}})
+		return
+	}
+	if item == nil {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": gin.H{"code": "{{ resource.singular | upper }}_NOT_FOUND", "message": "{{ resource.singular_pascal }} not found"}})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": item})
+}
+
+func (h *{{ resource.singular_pascal }}Handler) Delete(c *gin.Context) {
+	deleted, err := h.repo.Delete(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": gin.H{"code": "INTERNAL_ERROR", "message": err.Error()}})
+		return
+	}
+	if !deleted {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": gin.H{"code": "{{ resource.singular | upper }}_NOT_FOUND", "message": "{{ resource.singular_pascal }} not found"}})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"id": c.Param("id"), "deleted": true}})
+}

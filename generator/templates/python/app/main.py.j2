@@ -1,0 +1,70 @@
+from __future__ import annotations
+import logging
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from prometheus_fastapi_instrumentator import Instrumentator
+from app.config import settings
+from app.database import connect_db, close_db, is_healthy
+from app.routes import router
+
+logging.basicConfig(level=settings.log_level.upper(), format='{"time":"%(asctime)s","level":"%(levelname)s","msg":"%(message)s","service":"{{ service.name_kebab }}"}')
+logger = logging.getLogger(__name__)
+
+
+def setup_telemetry(app: FastAPI) -> None:
+    provider = TracerProvider()
+    provider.add_span_processor(
+        BatchSpanProcessor(OTLPSpanExporter(endpoint=f"{settings.otel_exporter_otlp_endpoint}/v1/traces"))
+    )
+    trace.set_tracer_provider(provider)
+    FastAPIInstrumentor.instrument_app(app)
+    Instrumentator().instrument(app).expose(app, endpoint="/metrics")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await connect_db()
+    logger.info("{{ service.name_pascal }} started", extra={"port": settings.port})
+    yield
+    await close_db()
+
+
+app = FastAPI(
+    title="{{ service.name_pascal }}",
+    description="{{ service.description }}",
+    version="{{ service.version }}",
+    lifespan=lifespan,
+    docs_url="/docs",
+    redoc_url="/redoc",
+)
+
+setup_telemetry(app)
+
+
+@app.get("/health/live",    tags=["health"])
+async def liveness():  return {"status": "ok"}
+
+@app.get("/health/ready",   tags=["health"])
+async def readiness():
+    if not is_healthy(): return JSONResponse(status_code=503, content={"status": "not_ready", "checks": {"mongodb": "unhealthy"}})
+    return {"status": "ready", "checks": {"mongodb": "healthy"}}
+
+@app.get("/health/startup", tags=["health"])
+async def startup_probe():
+    if not is_healthy(): return JSONResponse(status_code=503, content={"status": "starting"})
+    return {"status": "started"}
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    logger.error("Unhandled exception", exc_info=exc, extra={"path": str(request.url)})
+    return JSONResponse(status_code=500, content={"success": False, "error": {"code": "INTERNAL_ERROR", "message": "An unexpected error occurred"}})
+
+
+app.include_router(router)

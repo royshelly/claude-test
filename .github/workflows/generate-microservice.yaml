@@ -1,0 +1,179 @@
+name: Generate Microservice
+
+on:
+  workflow_dispatch:
+    inputs:
+      schema_path:
+        description: "Path to schema YAML (relative to repo root)"
+        required: true
+        default: "generator/schema.yaml"
+      language:
+        description: "Target language"
+        required: true
+        type: choice
+        options: [node, python, go]
+        default: node
+      service_name:
+        description: "Override service name (leave blank to use schema value)"
+        required: false
+        default: ""
+      push_branch:
+        description: "Branch to push generated code to (auto-created)"
+        required: false
+        default: ""
+
+env:
+  PYTHON_VERSION: "3.12"
+  REGISTRY: ghcr.io
+
+jobs:
+  generate:
+    name: Generate ${{ github.event.inputs.language }} microservice
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+
+    outputs:
+      service_name: ${{ steps.gen.outputs.service_name }}
+      branch_name:  ${{ steps.gen.outputs.branch_name }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ── Generator dependencies ────────────────────────────────────────────
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: generator/requirements.txt
+
+      - name: Install generator dependencies
+        run: pip install -r generator/requirements.txt
+
+      # ── Run generator ─────────────────────────────────────────────────────
+      - name: Generate microservice
+        id: gen
+        env:
+          SCHEMA:   ${{ github.event.inputs.schema_path }}
+          LANGUAGE: ${{ github.event.inputs.language }}
+        run: |
+          # Resolve service name from schema
+          SVC_NAME=$(python - <<'EOF'
+          import yaml, sys
+          with open("${{ github.event.inputs.schema_path }}") as f:
+              data = yaml.safe_load(f)
+          override = "${{ github.event.inputs.service_name }}".strip()
+          name = override if override else data["service"]["name"]
+          print(name)
+          EOF
+          )
+
+          BRANCH="${{ github.event.inputs.push_branch }}"
+          if [ -z "$BRANCH" ]; then
+            BRANCH="generated/${SVC_NAME}/${{ github.event.inputs.language }}"
+          fi
+          OUTPUT="generated_output/${SVC_NAME}"
+
+          echo "service_name=${SVC_NAME}" >> $GITHUB_OUTPUT
+          echo "branch_name=${BRANCH}"    >> $GITHUB_OUTPUT
+          echo "output_dir=${OUTPUT}"     >> $GITHUB_OUTPUT
+
+          python generator/generate.py \
+            --schema   "$SCHEMA" \
+            --language "$LANGUAGE" \
+            --output   "$OUTPUT" \
+            --clean
+
+      # ── Copy shared Helm chart into generated output ────────────────────
+      - name: Bundle Helm chart
+        run: |
+          OUTPUT="generated_output/${{ steps.gen.outputs.service_name }}"
+          mkdir -p "${OUTPUT}/helm/chart"
+          cp -r helm/microservice/. "${OUTPUT}/helm/chart/"
+          echo "Helm chart bundled."
+
+      # ── Lint generated code ───────────────────────────────────────────────
+      - name: Lint (Node.js)
+        if: github.event.inputs.language == 'node'
+        working-directory: generated_output/${{ steps.gen.outputs.service_name }}
+        run: |
+          npm install --prefer-offline 2>/dev/null || true
+          npx eslint src/ --ext .js || true
+
+      - name: Lint (Python)
+        if: github.event.inputs.language == 'python'
+        working-directory: generated_output/${{ steps.gen.outputs.service_name }}
+        run: |
+          pip install ruff --quiet
+          ruff check app/ || true
+
+      - name: Lint (Go)
+        if: github.event.inputs.language == 'go'
+        working-directory: generated_output/${{ steps.gen.outputs.service_name }}
+        run: |
+          go vet ./... || true
+
+      # ── Helm lint ─────────────────────────────────────────────────────────
+      - name: Helm lint
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash -s -- --version v3.16.3 2>/dev/null
+          helm lint generated_output/${{ steps.gen.outputs.service_name }}/helm/chart \
+            -f generated_output/${{ steps.gen.outputs.service_name }}/helm/values.yaml \
+            || true
+
+      # ── Commit & push to branch ───────────────────────────────────────────
+      - name: Configure git
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Push generated code to branch
+        run: |
+          BRANCH="${{ steps.gen.outputs.branch_name }}"
+          SERVICE="${{ steps.gen.outputs.service_name }}"
+          LANG="${{ github.event.inputs.language }}"
+          OUTPUT="generated_output/${SERVICE}"
+
+          # Create or reset the target branch
+          git fetch origin "${BRANCH}" 2>/dev/null || true
+          git checkout -B "${BRANCH}" || git checkout "${BRANCH}"
+
+          # Copy generated files into branch root (removing previous if exists)
+          rm -rf "services/${SERVICE}" 2>/dev/null || true
+          mkdir -p "services/${SERVICE}"
+          cp -r "${OUTPUT}/." "services/${SERVICE}/"
+
+          git add "services/${SERVICE}"
+          git commit -m "chore(generator): generate ${SERVICE} [${LANG}]
+
+          Schema: ${{ github.event.inputs.schema_path }}
+          Language: ${LANG}
+          Triggered by: ${{ github.actor }}
+          Run: ${{ github.run_id }}
+
+          https://claude.ai/code/session_01P1xH267hqhPXneWXi2cDEg" || echo "Nothing to commit"
+
+          git push -u origin "${BRANCH}"
+
+      # ── Summary ───────────────────────────────────────────────────────────
+      - name: Job summary
+        run: |
+          cat >> $GITHUB_STEP_SUMMARY <<EOF
+          ## Microservice Generated
+
+          | Field         | Value |
+          |---|---|
+          | Service       | \`${{ steps.gen.outputs.service_name }}\` |
+          | Language      | \`${{ github.event.inputs.language }}\` |
+          | Schema        | \`${{ github.event.inputs.schema_path }}\` |
+          | Branch        | \`${{ steps.gen.outputs.branch_name }}\` |
+          | Output path   | \`services/${{ steps.gen.outputs.service_name }}\` |
+
+          ### Next steps
+          1. Review the generated code on branch \`${{ steps.gen.outputs.branch_name }}\`
+          2. Update secrets in \`helm/values.yaml\` (never commit real secrets)
+          3. Trigger the **Deploy Microservice** workflow to deploy to Kubernetes
+          EOF

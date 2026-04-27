@@ -1,0 +1,55 @@
+'use strict';
+const Joi = require('joi');
+
+const createSchema = Joi.object({
+  {{ resource.singular_camel }}Id: Joi.string().trim().max(50).required(),
+{% for f in fields %}
+  {{ f.name_camel }}: {{ f.joi_type }}
+{% if f.has_enum %}
+    .valid({{ f.enum | map('tojson') | join(', ') }})
+{% endif %}
+{% if f.has_min and f.is_string %}
+    .min({{ f.min_val }})
+{% endif %}
+{% if f.has_max and f.is_string %}
+    .max({{ f.max_val }})
+{% endif %}
+{% if f.has_min and f.is_number %}
+    .min({{ f.min_val }})
+{% endif %}
+{% if f.has_max and f.is_number %}
+    .max({{ f.max_val }})
+{% endif %}
+{% if f.has_default %}
+    .default({{ f.default | tojson }})
+{% endif %}
+{% if f.required %}
+    .required(){% else %}
+    .optional()
+{% endif %},
+{% endfor %}
+});
+
+const updateSchema = Joi.object({
+{% for f in fields %}
+  {{ f.name_camel }}: {{ f.joi_type }}
+{% if f.has_enum %}
+    .valid({{ f.enum | map('tojson') | join(', ') }})
+{% endif %}
+    .optional(),
+{% endfor %}
+}).min(1);
+
+const listSchema = Joi.object({
+  page:      Joi.number().integer().min(1).default(1),
+  limit:     Joi.number().integer().min(1).max(100).default(20),
+  sortBy:    Joi.string().valid('createdAt', 'updatedAt'{% for f in fields if f.is_number or f.is_date %}, '{{ f.name_camel }}'{% endfor %}).default('createdAt'),
+  sortOrder: Joi.string().valid('asc', 'desc').default('desc'),
+{% for f in fields if f.has_enum %}
+  {{ f.name_camel }}: Joi.string().valid({{ f.enum | map('tojson') | join(', ') }}).optional(),
+{% endfor %}
+  search:    Joi.string().trim().max(200).optional(),
+  isActive:  Joi.boolean().optional(),
+});
+
+module.exports = { createSchema, updateSchema, listSchema };
