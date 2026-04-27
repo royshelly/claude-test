@@ -1,36 +1,41 @@
 # ---- Build stage ----
-FROM node:20-alpine AS builder
+FROM maven:3.9-eclipse-temurin-21-alpine AS builder
 
-WORKDIR /app
+WORKDIR /build
 
-COPY package*.json ./
-RUN npm ci --only=production
+# Cache Maven dependencies before copying source
+COPY pom.xml .
+RUN mvn dependency:go-offline -q
+
+# Build the application
+COPY src ./src
+RUN mvn package -DskipTests -q
+
+# Extract Spring Boot layers for optimized image caching
+RUN java -Djarmode=layertools -jar target/employee-service-*.jar extract --destination layers
 
 # ---- Runtime stage ----
-FROM node:20-alpine AS runtime
+FROM eclipse-temurin:21-jre-alpine AS runtime
 
-# Non-root user for security
-RUN addgroup -g 1001 -S nodejs && adduser -S nodejs -u 1001
+RUN addgroup -g 1001 -S appgroup \
+ && adduser  -S appuser -u 1001 -G appgroup
 
 WORKDIR /app
 
-# Copy production deps from builder
-COPY --from=builder --chown=nodejs:nodejs /app/node_modules ./node_modules
+# Copy layered content (dependency layers change rarely, application layer changes often)
+COPY --from=builder --chown=appuser:appgroup /build/layers/dependencies/           ./
+COPY --from=builder --chown=appuser:appgroup /build/layers/spring-boot-loader/     ./
+COPY --from=builder --chown=appuser:appgroup /build/layers/snapshot-dependencies/  ./
+COPY --from=builder --chown=appuser:appgroup /build/layers/application/            ./
 
-# Copy source
-COPY --chown=nodejs:nodejs src/ ./src/
-COPY --chown=nodejs:nodejs package.json ./
+USER appuser
 
-# Drop to non-root
-USER nodejs
+# Application port and management/actuator port
+EXPOSE 8080 8081
 
-EXPOSE 3000
-EXPOSE 9464
+ENV JAVA_OPTS="-XX:MaxRAMPercentage=75 -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError -Dspring.profiles.active=production"
 
-ENV NODE_ENV=production
-ENV PORT=3000
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+  CMD wget -qO- http://localhost:8081/actuator/health/liveness || exit 1
 
-HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-  CMD node -e "require('http').get('http://localhost:3000/health/live', (r) => r.statusCode === 200 ? process.exit(0) : process.exit(1))"
-
-CMD ["node", "src/server.js"]
+ENTRYPOINT ["sh", "-c", "java $JAVA_OPTS org.springframework.boot.loader.launch.JarLauncher"]

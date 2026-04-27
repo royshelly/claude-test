@@ -19,9 +19,9 @@ on:
         options: [staging, production]
 
 env:
-  REGISTRY: ghcr.io
+  REGISTRY:   ghcr.io
   IMAGE_NAME: ${{ github.repository_owner }}/employee-service
-  NAMESPACE: employee-system
+  NAMESPACE:  employee-system
 
 jobs:
   deploy:
@@ -36,16 +36,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set image tag
-        id: set-tag
+      - name: Resolve image tag
+        id: tag
         run: |
-          TAG="${{ github.event.inputs.image_tag || format('sha-{0}', github.sha) }}"
-          # Short SHA for workflow_run trigger
           if [ "${{ github.event_name }}" = "workflow_run" ]; then
             TAG="sha-$(echo ${{ github.event.workflow_run.head_sha }} | cut -c1-7)"
+          else
+            TAG="${{ github.event.inputs.image_tag || 'latest' }}"
           fi
-          echo "tag=${TAG}" >> $GITHUB_OUTPUT
-          echo "Deploying tag: ${TAG}"
+          echo "value=${TAG}" >> $GITHUB_OUTPUT
+          echo "Deploying image tag: ${TAG}"
 
       - name: Set up kubectl
         uses: azure/setup-kubectl@v3
@@ -63,21 +63,22 @@ jobs:
           kubectl apply -f k8s/namespace.yaml
           kubectl apply -f k8s/rbac.yaml
 
-      - name: Apply MongoDB resources
+      - name: Deploy MongoDB
         run: |
           kubectl apply -f k8s/mongodb/configmap-init.yaml
           kubectl apply -f k8s/mongodb/statefulset.yaml
           kubectl apply -f k8s/mongodb/service.yaml
-          kubectl rollout status statefulset/mongodb -n ${{ env.NAMESPACE }} --timeout=120s
+          kubectl rollout status statefulset/mongodb \
+            -n ${{ env.NAMESPACE }} --timeout=180s
 
       - name: Apply ConfigMap
         run: kubectl apply -f k8s/configmap.yaml
 
       - name: Apply Secrets
         env:
-          MONGO_URI: ${{ secrets.MONGO_URI }}
-          MONGO_ROOT_PASSWORD: ${{ secrets.MONGO_ROOT_PASSWORD }}
-          MONGO_USER_PASSWORD: ${{ secrets.MONGO_USER_PASSWORD }}
+          MONGO_URI:            ${{ secrets.MONGO_URI }}
+          MONGO_ROOT_PASSWORD:  ${{ secrets.MONGO_ROOT_PASSWORD }}
+          MONGO_USER_PASSWORD:  ${{ secrets.MONGO_USER_PASSWORD }}
         run: |
           kubectl create secret generic employee-service-secret \
             --namespace=${{ env.NAMESPACE }} \
@@ -86,11 +87,11 @@ jobs:
             --from-literal=MONGO_USER_PASSWORD="${MONGO_USER_PASSWORD}" \
             --dry-run=client -o yaml | kubectl apply -f -
 
-      - name: Update deployment image
+      - name: Patch deployment image
         run: |
-          IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.set-tag.outputs.tag }}"
+          IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.tag.outputs.value }}"
           sed -i "s|image: ghcr.io/royshelly/employee-service:latest|image: ${IMAGE}|g" k8s/deployment.yaml
-          echo "Deploying image: ${IMAGE}"
+          echo "Deploying: ${IMAGE}"
 
       - name: Apply application resources
         run: |
@@ -104,25 +105,23 @@ jobs:
       - name: Wait for rollout
         run: |
           kubectl rollout status deployment/employee-service \
-            -n ${{ env.NAMESPACE }} \
-            --timeout=300s
+            -n ${{ env.NAMESPACE }} --timeout=300s
 
-      - name: Verify deployment
+      - name: Smoke test
         run: |
           kubectl get pods -n ${{ env.NAMESPACE }} -l app=employee-service
-          kubectl get svc -n ${{ env.NAMESPACE }}
-          # Smoke test via cluster-internal curl job
           kubectl run smoke-test \
             --image=curlimages/curl:latest \
             --restart=Never \
             --rm \
             -n ${{ env.NAMESPACE }} \
             --wait \
-            -- curl -sf http://employee-service/health/ready && echo "Smoke test passed"
+            -- curl -sf http://employee-service/actuator/health/readiness \
+            && echo "Smoke test passed"
 
-      - name: Notify failure
+      - name: Rollback on failure
         if: failure()
         run: |
-          echo "Deployment failed. Rolling back..."
+          echo "Deployment failed — rolling back..."
           kubectl rollout undo deployment/employee-service -n ${{ env.NAMESPACE }}
           exit 1

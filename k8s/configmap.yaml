@@ -6,13 +6,15 @@ metadata:
   labels:
     app: employee-service
 data:
-  NODE_ENV: "production"
-  PORT: "3000"
-  PROMETHEUS_PORT: "9464"
-  LOG_LEVEL: "info"
-  MONGO_POOL_SIZE: "10"
-  RATE_LIMIT_WINDOW_MS: "60000"
-  RATE_LIMIT_MAX: "100"
+  PORT: "8080"
+  MANAGEMENT_PORT: "8081"
+  ENVIRONMENT: "production"
+  LOG_LEVEL: "INFO"
+  JAVA_OPTS: >-
+    -XX:MaxRAMPercentage=75
+    -XX:+UseG1GC
+    -XX:+ExitOnOutOfMemoryError
+    -Dspring.profiles.active=production
   OTEL_SERVICE_NAME: "employee-service"
   OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.observability.svc.cluster.local:4318"
-  CORS_ORIGIN: "*"
+  OTEL_SAMPLING_PROBABILITY: "1.0"
