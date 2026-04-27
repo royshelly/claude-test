@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: employee-service-config
+  namespace: employee-system
+  labels:
+    app: employee-service
+data:
+  NODE_ENV: "production"
+  PORT: "3000"
+  PROMETHEUS_PORT: "9464"
+  LOG_LEVEL: "info"
+  MONGO_POOL_SIZE: "10"
+  RATE_LIMIT_WINDOW_MS: "60000"
+  RATE_LIMIT_MAX: "100"
+  OTEL_SERVICE_NAME: "employee-service"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.observability.svc.cluster.local:4318"
+  CORS_ORIGIN: "*"

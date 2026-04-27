@@ -1,0 +1,15 @@
+.git
+.gitignore
+node_modules
+npm-debug.log
+coverage
+tests
+*.test.js
+.env
+.env.*
+!.env.example
+Dockerfile
+.dockerignore
+*.md
+k8s
+.github

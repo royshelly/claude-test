@@ -1,0 +1,128 @@
+name: CD – Deploy to Kubernetes
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Docker image tag to deploy"
+        required: false
+        default: "latest"
+      environment:
+        description: "Target environment"
+        required: true
+        default: "production"
+        type: choice
+        options: [staging, production]
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/employee-service
+  NAMESPACE: employee-system
+
+jobs:
+  deploy:
+    name: Deploy to ${{ github.event.inputs.environment || 'production' }}
+    runs-on: ubuntu-latest
+    if: ${{ github.event.workflow_run.conclusion == 'success' || github.event_name == 'workflow_dispatch' }}
+    environment:
+      name: ${{ github.event.inputs.environment || 'production' }}
+      url: https://api.yourdomain.com
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set image tag
+        id: set-tag
+        run: |
+          TAG="${{ github.event.inputs.image_tag || format('sha-{0}', github.sha) }}"
+          # Short SHA for workflow_run trigger
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            TAG="sha-$(echo ${{ github.event.workflow_run.head_sha }} | cut -c1-7)"
+          fi
+          echo "tag=${TAG}" >> $GITHUB_OUTPUT
+          echo "Deploying tag: ${TAG}"
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: "v1.29.0"
+
+      - name: Configure kubeconfig
+        run: |
+          mkdir -p $HOME/.kube
+          echo "${{ secrets.KUBECONFIG }}" | base64 -d > $HOME/.kube/config
+          chmod 600 $HOME/.kube/config
+
+      - name: Apply namespace and RBAC
+        run: |
+          kubectl apply -f k8s/namespace.yaml
+          kubectl apply -f k8s/rbac.yaml
+
+      - name: Apply MongoDB resources
+        run: |
+          kubectl apply -f k8s/mongodb/configmap-init.yaml
+          kubectl apply -f k8s/mongodb/statefulset.yaml
+          kubectl apply -f k8s/mongodb/service.yaml
+          kubectl rollout status statefulset/mongodb -n ${{ env.NAMESPACE }} --timeout=120s
+
+      - name: Apply ConfigMap
+        run: kubectl apply -f k8s/configmap.yaml
+
+      - name: Apply Secrets
+        env:
+          MONGO_URI: ${{ secrets.MONGO_URI }}
+          MONGO_ROOT_PASSWORD: ${{ secrets.MONGO_ROOT_PASSWORD }}
+          MONGO_USER_PASSWORD: ${{ secrets.MONGO_USER_PASSWORD }}
+        run: |
+          kubectl create secret generic employee-service-secret \
+            --namespace=${{ env.NAMESPACE }} \
+            --from-literal=MONGO_URI="${MONGO_URI}" \
+            --from-literal=MONGO_ROOT_PASSWORD="${MONGO_ROOT_PASSWORD}" \
+            --from-literal=MONGO_USER_PASSWORD="${MONGO_USER_PASSWORD}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Update deployment image
+        run: |
+          IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.set-tag.outputs.tag }}"
+          sed -i "s|image: ghcr.io/royshelly/employee-service:latest|image: ${IMAGE}|g" k8s/deployment.yaml
+          echo "Deploying image: ${IMAGE}"
+
+      - name: Apply application resources
+        run: |
+          kubectl apply -f k8s/deployment.yaml
+          kubectl apply -f k8s/service.yaml
+          kubectl apply -f k8s/hpa.yaml
+          kubectl apply -f k8s/pdb.yaml
+          kubectl apply -f k8s/network-policy.yaml
+          kubectl apply -f k8s/ingress.yaml
+
+      - name: Wait for rollout
+        run: |
+          kubectl rollout status deployment/employee-service \
+            -n ${{ env.NAMESPACE }} \
+            --timeout=300s
+
+      - name: Verify deployment
+        run: |
+          kubectl get pods -n ${{ env.NAMESPACE }} -l app=employee-service
+          kubectl get svc -n ${{ env.NAMESPACE }}
+          # Smoke test via cluster-internal curl job
+          kubectl run smoke-test \
+            --image=curlimages/curl:latest \
+            --restart=Never \
+            --rm \
+            -n ${{ env.NAMESPACE }} \
+            --wait \
+            -- curl -sf http://employee-service/health/ready && echo "Smoke test passed"
+
+      - name: Notify failure
+        if: failure()
+        run: |
+          echo "Deployment failed. Rolling back..."
+          kubectl rollout undo deployment/employee-service -n ${{ env.NAMESPACE }}
+          exit 1
